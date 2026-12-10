@@ -1,0 +1,28 @@
+# зависимости
+node_modules/
+.pnp
+.pnp.*
+
+# Next.js
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+
+# окружение (секреты!)
+.env
+.env.local
+.env*.local
+
+# Vercel
+.vercel
+
+# ОС / редакторы
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# локальные артефакты проверки
+.tmp/
