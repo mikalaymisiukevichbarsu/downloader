@@ -809,6 +809,16 @@ function Test-ArgumentsLine {
     return $problems
 }
 
+function Get-ErrorText {
+    param($ErrorRecord)
+
+    # GetAwaiter().GetResult() оборачивает реальную причину в несколько слоёв
+    # («Исключение при вызове GetResult…») — показываем самую внутреннюю.
+    $ex = $ErrorRecord.Exception
+    while ($null -ne $ex.InnerException) { $ex = $ex.InnerException }
+    return $ex.Message
+}
+
 function Test-AppUrl {
     param([string]$Url)
 
@@ -924,7 +934,7 @@ foreach ($job in $jobs) {
                 Post @{ Kind = 'log'; Text = 'ПРОВЕРКА OK: ссылка доступна, аргументы корректны.' }
             }
         } catch {
-            Post @{ Kind = 'log'; Text = ('Ошибка: ' + $_.Exception.Message) }
+            Post @{ Kind = 'log'; Text = ('Ошибка: ' + (Get-ErrorText $_)) }
             [void]$failed.Add($job.name)
         }
 
@@ -973,7 +983,7 @@ foreach ($job in $jobs) {
             [void]$failed.Add($job.name)
         }
     } catch {
-        Post @{ Kind = 'log'; Text = ('Ошибка: ' + $_.Exception.Message) }
+        Post @{ Kind = 'log'; Text = ('Ошибка: ' + (Get-ErrorText $_)) }
         [void]$failed.Add($job.name)
     } finally {
         if (Test-Path -LiteralPath $temp) {
