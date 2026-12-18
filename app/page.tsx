@@ -5,21 +5,24 @@ import { useEffect, useState } from "react";
 import styles from "./page.module.css";
 
 const FALLBACK_COMMAND = 'irm "https://your-domain.vercel.app/run" | iex';
+const FALLBACK_CHECK_COMMAND = 'irm "https://your-domain.vercel.app/run?check=1" | iex';
 
 export default function HomePage() {
   const [command, setCommand] = useState(FALLBACK_COMMAND);
-  const [copied, setCopied] = useState(false);
+  const [checkCommand, setCheckCommand] = useState(FALLBACK_CHECK_COMMAND);
+  const [copied, setCopied] = useState<"main" | "check" | null>(null);
 
   useEffect(() => {
     setCommand(`irm "${window.location.origin}/run" | iex`);
+    setCheckCommand(`irm "${window.location.origin}/run?check=1" | iex`);
   }, []);
 
-  async function copyCommand() {
+  async function copyText(text: string) {
     try {
-      await navigator.clipboard.writeText(command);
+      await navigator.clipboard.writeText(text);
     } catch {
       const area = document.createElement("textarea");
-      area.value = command;
+      area.value = text;
       area.setAttribute("readonly", "");
       area.style.position = "fixed";
       area.style.opacity = "0";
@@ -28,9 +31,12 @@ export default function HomePage() {
       document.execCommand("copy");
       document.body.removeChild(area);
     }
+  }
 
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
+  async function copyCommand(which: "main" | "check") {
+    await copyText(which === "main" ? command : checkCommand);
+    setCopied(which);
+    window.setTimeout(() => setCopied(null), 1600);
   }
 
   return (
@@ -52,10 +58,10 @@ export default function HomePage() {
           </div>
           <button
             type="button"
-            onClick={copyCommand}
-            className={`${styles.copyButton} ${copied ? styles.copied : ""}`}
+            onClick={() => copyCommand("main")}
+            className={`${styles.copyButton} ${copied === "main" ? styles.copied : ""}`}
           >
-            {copied ? "Скопировано" : "Копировать"}
+            {copied === "main" ? "Скопировано" : "Копировать"}
           </button>
         </div>
 
@@ -63,6 +69,28 @@ export default function HomePage() {
           Запустите в PowerShell — откроется окно выбора программ и диска. Если PowerShell
           блокирует выполнение, добавьте <code>-ExecutionPolicy Bypass</code> в команду.
         </p>
+
+        <div className={styles.checkSection}>
+          <p className={styles.cardLabel}>Режим проверки — ничего не устанавливает</p>
+
+          <div className={styles.commandRow}>
+            <div className={styles.command}>
+              <code>{checkCommand}</code>
+            </div>
+            <button
+              type="button"
+              onClick={() => copyCommand("check")}
+              className={`${styles.copyButton} ${copied === "check" ? styles.copied : ""}`}
+            >
+              {copied === "check" ? "Скопировано" : "Копировать"}
+            </button>
+          </div>
+
+          <p className={styles.hint}>
+            То же окно, но вместо установки — отчёт: доступность ссылок, аргументы тихой
+            установки, место на диске и команда, которая была бы запущена.
+          </p>
+        </div>
       </section>
 
       <nav className={styles.footer}>

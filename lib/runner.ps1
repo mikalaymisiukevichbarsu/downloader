@@ -25,6 +25,8 @@ Add-Type -AssemblyName System.Net.Http
 $script:AppsJsonB64 = '__APPS_JSON_B64__'
 $script:LoadErrorB64 = '__ERROR_B64__'
 $script:RunnerUrl = '__SERVER_URL__'
+# Сервер подставляет 1 для /run?check=1: окно работает, но ничего не устанавливает.
+$script:CheckMode = '__CHECK_MODE__' -eq '1'
 
 # Иконка окна (64×64 PNG, синяя плитка со стрелкой) в base64 — без внешних файлов.
 $script:IconPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABeElEQVR4nO2bPXLDIBCFH9+4ia+UXC0ukqvFV4rLZFyoUWzrxwsr8fIVKhDs8tgVzAAqWsDrx/ePdsD5dCxz65ZeRK8dDHoWP0dDWdOop2zARfw9bUxV6I2xRmQOTtG/pZVxgQuDZmTOIcvx1/vLn7K3z0vzfpSM9L8lPmsQ2JL4Oe+jQeYgc5A5yBxkDjIHmYPMQeYgc5A5yBxkDjIHmYPMQeYgc5A5h2iDEXt6UzYiN05RMLV3daPtI3OoYbRWFtSwiyoR3dlag4rMoabxqKjVnFhRZZ7tfO1VBZlDCydro9jipBg1YqmYVsfkyBxaOpsb1ZaXJFBjpsR1f0Nka5Dh9F6UMy5JoSTGYjPEX/n/BJTIEPWs6G8iAzLFh+4Jtr7fFzV4LPnBaEviI/yeT8fCXsVH+UfmcH088xlkT2Jr/Q+aGRe07ES2+NBVIDsTQuaAc8CKsHXGGpmq0BO3tJVHDXr5mepRUFnbcC9MaShLjO0lI5YE7hesXYortcytfAAAAABJRU5ErkJggg=='
@@ -479,6 +481,11 @@ $selectAllButton = $window.FindName('SelectAllButton')
 $clearAllButton = $window.FindName('ClearAllButton')
 $hintText = $window.FindName('HintText')
 
+if ($script:CheckMode) {
+    $window.Title = 'Проверка установки программ'
+    $installButton.Content = 'Проверить выбранное'
+}
+
 # =============================================================================
 #  Состояние
 # =============================================================================
@@ -510,6 +517,9 @@ function Update-SelectionInfo {
         $categoryCount,
         (Get-PluralWord $categoryCount 'разделе' 'разделах' 'разделах'),
         $selected)
+    if ($script:CheckMode) {
+        $subtitle.Text = 'РЕЖИМ ПРОВЕРКИ · ' + $subtitle.Text
+    }
 
     if ($script:Installing) { return }
 
@@ -518,7 +528,8 @@ function Update-SelectionInfo {
         $statusText.Text = 'Отметьте программы для установки'
     } else {
         $installButton.IsEnabled = $true
-        $statusText.Text = ('Готово к установке: {0}' -f $selected)
+        $verb = if ($script:CheckMode) { 'проверке' } else { 'установке' }
+        $statusText.Text = ('Готово к {0}: {1}' -f $verb, $selected)
     }
 }
 
@@ -626,7 +637,9 @@ if ($driveCombo.Items.Count -gt 0) {
 
 $elevateButton = $window.FindName('ElevateButton')
 
-if ($script:IsAdmin) {
+if ($script:CheckMode) {
+    $hintText.Text = 'Режим проверки: ничего не устанавливается, права администратора не нужны'
+} elseif ($script:IsAdmin) {
     $hintText.Text = 'Права администратора: есть'
 } else {
     $hintText.Text = 'Нет прав администратора — UAC у каждого установщика'
@@ -662,7 +675,7 @@ Update-SelectionInfo
 # =============================================================================
 
 $workerScript = @'
-param($JobsJson, $Queue)
+param($JobsJson, $Queue, $CheckOnly)
 
 $ErrorActionPreference = 'Stop'
 [void][System.Reflection.Assembly]::LoadWithPartialName('System.Net.Http')
@@ -768,10 +781,86 @@ function Get-ArgumentsLine {
 
     if ($Type -eq 'NSIS') {
         # NSIS требует /D= без кавычек и последним аргументом.
-        return $Pattern.Replace('{INSTALLDIR}', $Directory)
+        # Кавычки вокруг плейсхолдера в шаблоне снимаем.
+        return $Pattern.Replace('"{INSTALLDIR}"', '{INSTALLDIR}').Replace('{INSTALLDIR}', $Directory)
     }
 
-    return $Pattern.Replace('{INSTALLDIR}', ('"' + $Directory + '"'))
+    # Путь оборачиваем в кавычки ровно один раз: если они уже стоят в шаблоне
+    # вокруг плейсхолдера, вторая пара ломает msiexec (код 1639).
+    $quoted = '"' + $Directory + '"'
+    return $Pattern.Replace('"{INSTALLDIR}"', $quoted).Replace('{INSTALLDIR}', $quoted)
+}
+
+function Test-ArgumentsLine {
+    param([string]$Arguments, [string]$Type)
+
+    $problems = @()
+    if (-not $Arguments) { return $problems }
+
+    if ($Arguments -match '""') { $problems += 'двойные кавычки в аргументах' }
+    if (([regex]::Matches($Arguments, '"')).Count % 2 -ne 0) { $problems += 'непарные кавычки в аргументах' }
+
+    if ($Type -eq 'NSIS' -and $Arguments -match '/D=') {
+        $tail = $Arguments.Substring($Arguments.IndexOf('/D=') + 3)
+        if ($tail -match ' /') { $problems += '/D= должен быть последним аргументом NSIS' }
+        if ($tail.StartsWith('"')) { $problems += '/D= не должен быть в кавычках' }
+    }
+
+    return $problems
+}
+
+function Test-AppUrl {
+    param([string]$Url)
+
+    # Только заголовки: тело не читаем, на диск ничего не пишем.
+    # Таймаут короче установочного: проверка не должна висеть на мёртвой ссылке.
+    $handler = New-Object System.Net.Http.HttpClientHandler
+    $handler.AllowAutoRedirect = $false
+    $client = New-Object System.Net.Http.HttpClient($handler)
+    $client.Timeout = [TimeSpan]::FromSeconds(90)
+    $client.DefaultRequestHeaders.UserAgent.ParseAdd('Mozilla/5.0 (Windows NT 10.0; Win64; x64)')
+
+    try {
+        $current = $Url
+        $response = $null
+
+        for ($attempt = 0; $attempt -lt 10; $attempt++) {
+            $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $current)
+            $response = $client.SendAsync($request, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+
+            $code = [int]$response.StatusCode
+            $location = $response.Headers.Location
+
+            if ($code -ge 300 -and $code -lt 400 -and $null -ne $location) {
+                if (-not $location.IsAbsoluteUri) {
+                    $location = [Uri]::new([Uri]$current, $location)
+                }
+                Post @{ Kind = 'log'; Text = ('  редирект {0} -> {1}' -f $code, $location.AbsoluteUri) }
+                $current = $location.AbsoluteUri
+                $response.Dispose()
+                $response = $null
+                continue
+            }
+
+            break
+        }
+
+        if ($null -eq $response) {
+            return @{ Ok = $false; Message = 'слишком много редиректов'; Size = $null }
+        }
+
+        $size = $response.Content.Headers.ContentLength
+        $message = ('HTTP {0} {1}' -f [int]$response.StatusCode, $response.ReasonPhrase)
+        if ($response.IsSuccessStatusCode -and $size) {
+            $message += (', {0:N1} МБ' -f ($size / 1MB))
+        }
+        $ok = $response.IsSuccessStatusCode
+        $response.Dispose()
+
+        return @{ Ok = $ok; Message = $message; Size = $size }
+    } finally {
+        $client.Dispose()
+    }
 }
 
 $parsedJobs = ConvertFrom-Json -InputObject $JobsJson
@@ -783,6 +872,10 @@ $total = $jobs.Count
 $index = 0
 $failed = New-Object System.Collections.ArrayList
 
+if ($CheckOnly) {
+    Post @{ Kind = 'log'; Text = 'РЕЖИМ ПРОВЕРКИ: файлы не скачиваются, установщики не запускаются.' }
+}
+
 foreach ($job in $jobs) {
     $index++
     $span = 100.0 / [double]$total
@@ -790,6 +883,54 @@ foreach ($job in $jobs) {
 
     Post @{ Kind = 'log'; Text = '' }
     Post @{ Kind = 'log'; Text = ('=== {0} ({1} из {2}) ===' -f $job.name, $index, $total) }
+
+    if ($CheckOnly) {
+        try {
+            $problems = New-Object System.Collections.ArrayList
+
+            Post @{ Kind = 'log'; Text = ('Ссылка: ' + $job.url) }
+            $probe = Test-AppUrl -Url $job.url
+            Post @{ Kind = 'log'; Text = ('  ' + $probe.Message) }
+            if (-not $probe.Ok) { [void]$problems.Add('ссылка недоступна') }
+
+            $arguments = Get-ArgumentsLine -Pattern $job.silent_args -Type $job.installer_type -Directory $job.target
+            Post @{ Kind = 'log'; Text = ('Каталог: ' + $job.target) }
+            if ($arguments) { Post @{ Kind = 'log'; Text = ('Аргументы: ' + $arguments) } }
+
+            foreach ($problem in (Test-ArgumentsLine -Arguments $arguments -Type $job.installer_type)) {
+                [void]$problems.Add($problem)
+            }
+
+            try {
+                $drive = New-Object System.IO.DriveInfo([IO.Path]::GetPathRoot($job.target))
+                if ($drive.IsReady -and $probe.Size -and $drive.AvailableFreeSpace -lt [long]$probe.Size) {
+                    [void]$problems.Add(('мало места на ' + $drive.Name))
+                }
+            } catch {
+                [void]$problems.Add('диск каталога установки не найден')
+            }
+
+            if ($job.installer_type -eq 'MSI') {
+                $commandLine = 'msiexec.exe /i "%TEMP%\downloader_….msi" ' + $arguments
+            } else {
+                $commandLine = '"%TEMP%\downloader_….exe" ' + $arguments
+            }
+            Post @{ Kind = 'log'; Text = ('Команда: ' + $commandLine) }
+
+            if ($problems.Count -gt 0) {
+                Post @{ Kind = 'log'; Text = ('ПРОВЕРКА: ' + ($problems -join '; ')) }
+                [void]$failed.Add($job.name)
+            } else {
+                Post @{ Kind = 'log'; Text = 'ПРОВЕРКА OK: ссылка доступна, аргументы корректны.' }
+            }
+        } catch {
+            Post @{ Kind = 'log'; Text = ('Ошибка: ' + $_.Exception.Message) }
+            [void]$failed.Add($job.name)
+        }
+
+        Post @{ Kind = 'progress'; Value = ($base + $span) }
+        continue
+    }
 
     $extension = '.exe'
     if ($job.installer_type -eq 'MSI') { $extension = '.msi' }
@@ -843,10 +984,19 @@ foreach ($job in $jobs) {
 
 $summary = ''
 if ($failed.Count -eq 0) {
-    $summary = ('Готово: установлено {0}' -f $total)
+    if ($CheckOnly) {
+        $summary = ('Проверка завершена: {0} без замечаний' -f $total)
+    } else {
+        $summary = ('Готово: установлено {0}' -f $total)
+    }
 } else {
-    $summary = ('Завершено с ошибками: {0} из {1}' -f $failed.Count, $total)
-    Post @{ Kind = 'log'; Text = ('Не удалось: ' + ($failed -join ', ')) }
+    if ($CheckOnly) {
+        $summary = ('Проверка завершена: замечаний {0} из {1}' -f $failed.Count, $total)
+        Post @{ Kind = 'log'; Text = ('С замечаниями: ' + ($failed -join ', ')) }
+    } else {
+        $summary = ('Завершено с ошибками: {0} из {1}' -f $failed.Count, $total)
+        Post @{ Kind = 'log'; Text = ('Не удалось: ' + ($failed -join ', ')) }
+    }
 }
 
 Post @{ Kind = 'done'; Text = $summary }
@@ -979,6 +1129,9 @@ function Start-Installation {
     $installProgress.Value = 0
     Add-LogLine ('Папка установки: ' + $root)
     Add-LogLine ('Выбрано программ: {0}' -f $jobs.Count)
+    if ($script:CheckMode) {
+        Add-LogLine 'РЕЖИМ ПРОВЕРКИ: ничего не скачивается и не устанавливается'
+    }
 
     $script:Installing = $true
     $installButton.IsEnabled = $false
@@ -993,6 +1146,7 @@ function Start-Installation {
     [void]$script:Worker.AddScript($workerScript)
     [void]$script:Worker.AddArgument($jobsJson)
     [void]$script:Worker.AddArgument($script:Queue)
+    [void]$script:Worker.AddArgument($script:CheckMode)
     $script:WorkerHandle = $script:Worker.BeginInvoke()
 
     $script:QueueTimer = New-Object Windows.Threading.DispatcherTimer

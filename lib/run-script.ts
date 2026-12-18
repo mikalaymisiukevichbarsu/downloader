@@ -13,6 +13,7 @@ import type { AppRecord } from "@/types/app";
 const APPS_PLACEHOLDER = "__APPS_JSON_B64__";
 const ERROR_PLACEHOLDER = "__ERROR_B64__";
 const SERVER_URL_PLACEHOLDER = "__SERVER_URL__";
+const CHECK_MODE_PLACEHOLDER = "__CHECK_MODE__";
 
 const TEMPLATE_PATH = path.join(process.cwd(), "lib", "runner.ps1");
 
@@ -42,17 +43,21 @@ export type RunnerScriptOptions = {
   error?: string | null;
   /** Полный адрес /run — нужен кнопке «Запустить от администратора». */
   serverUrl?: string | null;
+  /** Режим проверки: окно показывает план установки, но ничего не выполняет. */
+  checkMode?: boolean;
 };
 
 export function buildRunnerScript({
   apps,
   error,
   serverUrl,
+  checkMode,
 }: RunnerScriptOptions): string {
   const json = JSON.stringify(toPayload(apps));
 
   return loadTemplate()
     .replace(APPS_PLACEHOLDER, toBase64Utf8(json))
     .replace(ERROR_PLACEHOLDER, error ? toBase64Utf8(error) : "")
-    .replace(SERVER_URL_PLACEHOLDER, (serverUrl ?? "").replace(/'/g, ""));
+    .replace(SERVER_URL_PLACEHOLDER, (serverUrl ?? "").replace(/'/g, ""))
+    .replace(CHECK_MODE_PLACEHOLDER, checkMode ? "1" : "0");
 }

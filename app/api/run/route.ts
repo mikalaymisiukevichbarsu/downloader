@@ -32,6 +32,13 @@ export async function GET(request: Request) {
     (host.startsWith("localhost") || host.startsWith("127.") ? "http" : "https");
   const serverUrl = host ? `${proto}://${host}/run` : "";
 
+  // ?check=1 (или ?dry=1) — режим проверки: окно без скачивания и установки.
+  const checkParam =
+    new URL(request.url).searchParams.get("check") ??
+    new URL(request.url).searchParams.get("dry");
+  const checkMode =
+    checkParam !== null && checkParam !== "0" && checkParam !== "false";
+
   try {
     const { data, error: supabaseError } = await getSupabaseAdmin()
       .from(APPS_TABLE)
@@ -51,7 +58,7 @@ export async function GET(request: Request) {
     error = `Не удалось загрузить каталог программ с сервера.\n\n${detail}`;
   }
 
-  return new NextResponse(buildRunnerScript({ apps, error, serverUrl }), {
+  return new NextResponse(buildRunnerScript({ apps, error, serverUrl, checkMode }), {
     status: 200,
     headers: SCRIPT_HEADERS,
   });
